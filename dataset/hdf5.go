@@ -109,9 +109,10 @@ func (h *hdf5File) readObjectHeader(addr uint64) (*objHeader, error) {
 }
 
 type objHeader struct {
-	links map[string]uint64 // child name -> object header address
-	attrs map[string][]byte // attribute name -> raw value bytes (datatype-decoded externally)
-	attrS map[string]string // string attributes decoded
+	links map[string]uint64  // child name -> object header address
+	attrs map[string][]byte  // attribute name -> raw value bytes (datatype-decoded externally)
+	attrS map[string]string  // string attributes decoded
+	attrN map[string]float64 // numeric (int or float) scalar attributes decoded
 	msgs  []rawMsg
 }
 
@@ -123,7 +124,7 @@ type rawMsg struct {
 func (h *hdf5File) readObjectHeaderV1(addr uint64) (*objHeader, error) {
 	d := h.data
 	nmsg := int(binary.LittleEndian.Uint16(d[addr+2 : addr+4]))
-	oh := &objHeader{links: map[string]uint64{}, attrs: map[string][]byte{}, attrS: map[string]string{}}
+	oh := &objHeader{links: map[string]uint64{}, attrs: map[string][]byte{}, attrS: map[string]string{}, attrN: map[string]float64{}}
 	// First block: messages begin 16 bytes in (12-byte prefix padded to 8).
 	type block struct{ start, end int }
 	blocks := []block{{int(addr) + 16, 0}}
@@ -153,7 +154,7 @@ func (h *hdf5File) readObjectHeaderV1(addr uint64) (*objHeader, error) {
 
 func (h *hdf5File) readObjectHeaderV2(addr uint64) (*objHeader, error) {
 	d := h.data
-	oh := &objHeader{links: map[string]uint64{}, attrs: map[string][]byte{}, attrS: map[string]string{}}
+	oh := &objHeader{links: map[string]uint64{}, attrs: map[string][]byte{}, attrS: map[string]string{}, attrN: map[string]float64{}}
 	p := int(addr) + 4 // skip "OHDR"
 	_ = d[p]           // version
 	flags := d[p+1]
@@ -369,6 +370,14 @@ func (h *hdf5File) storeAttr(oh *objHeader, name string, dt, val []byte) {
 	}
 	// datatype class is the low 4 bits of dt[0].
 	switch dt[0] & 0x0f {
+	case 0: // fixed-point integer
+		if n, ok := decodeIntAttr(dt, val); ok {
+			oh.attrN[name] = n
+		}
+	case 1: // floating-point
+		if n, ok := decodeFloatAttr(dt, val); ok {
+			oh.attrN[name] = n
+		}
 	case 3: // fixed-length string, stored inline
 		oh.attrS[name] = cstrTrim(val)
 	case 9: // variable-length; a string when the bit field low nibble is 1
@@ -378,6 +387,58 @@ func (h *hdf5File) storeAttr(oh *objHeader, name string, dt, val []byte) {
 			}
 		}
 	}
+}
+
+// decodeIntAttr reads a scalar fixed-point integer attribute value using the
+// datatype's element size, byte order, and signedness. ann-benchmarks writes
+// count, run_count, and the boolean flags this way.
+func decodeIntAttr(dt, val []byte) (float64, bool) {
+	if len(dt) < 8 {
+		return 0, false
+	}
+	size := int(binary.LittleEndian.Uint32(dt[4:8]))
+	if size == 0 || len(val) < size {
+		return 0, false
+	}
+	le := dt[1]&0x01 == 0
+	signed := dt[1]&0x08 != 0
+	u := orderUint(val[:size], le)
+	if signed {
+		switch size {
+		case 1:
+			return float64(int8(u)), true
+		case 2:
+			return float64(int16(u)), true
+		case 4:
+			return float64(int32(u)), true
+		case 8:
+			return float64(int64(u)), true
+		}
+	}
+	return float64(u), true
+}
+
+// decodeFloatAttr reads a scalar IEEE float attribute value. build_time and
+// best_search_time come through here.
+func decodeFloatAttr(dt, val []byte) (float64, bool) {
+	if len(dt) < 8 {
+		return 0, false
+	}
+	size := int(binary.LittleEndian.Uint32(dt[4:8]))
+	le := dt[1]&0x01 == 0
+	switch size {
+	case 4:
+		if len(val) < 4 {
+			return 0, false
+		}
+		return float64(math.Float32frombits(orderU32(val[:4], le))), true
+	case 8:
+		if len(val) < 8 {
+			return 0, false
+		}
+		return math.Float64frombits(orderU64(val[:8], le)), true
+	}
+	return 0, false
 }
 
 // readVlenString resolves a variable-length string attribute value. The inline
@@ -889,6 +950,95 @@ func orderUint(b []byte, le bool) uint64 {
 		}
 	}
 	return v
+}
+
+// ResultHDF5 is a read handle on an ann-benchmarks result file (not a dataset
+// container): a flat root group of scalar attributes plus the times, neighbors,
+// and distances datasets. It exposes the attributes and datasets the result
+// interop in the result package needs to reconstruct a MeasurementRecord. See
+// bench spec doc 08 section 4.5.
+type ResultHDF5 struct {
+	h    *hdf5File
+	root *objHeader
+}
+
+// OpenResultHDF5 opens an ann-benchmarks-shaped result file for reading.
+func OpenResultHDF5(path string) (*ResultHDF5, error) {
+	h, err := openHDF5(path)
+	if err != nil {
+		return nil, err
+	}
+	root, err := h.readObjectHeader(h.root)
+	if err != nil {
+		return nil, err
+	}
+	return &ResultHDF5{h: h, root: root}, nil
+}
+
+// StringAttr returns a root string attribute.
+func (r *ResultHDF5) StringAttr(name string) (string, bool) {
+	s, ok := r.root.attrS[name]
+	return s, ok
+}
+
+// NumberAttr returns a root numeric attribute as a float64, covering both the
+// integer and floating-point attributes ann-benchmarks writes.
+func (r *ResultHDF5) NumberAttr(name string) (float64, bool) {
+	n, ok := r.root.attrN[name]
+	return n, ok
+}
+
+// HasDataset reports whether a named child dataset is present.
+func (r *ResultHDF5) HasDataset(name string) bool {
+	_, ok := r.root.links[name]
+	return ok
+}
+
+// Float32Vector returns a named 1-D float dataset, the shape the times dataset
+// takes.
+func (r *ResultHDF5) Float32Vector(name string) ([]float32, error) {
+	ds, err := r.h.dataset(name)
+	if err != nil {
+		return nil, err
+	}
+	n := 1
+	for _, s := range ds.shape {
+		n *= s
+	}
+	out := make([]float32, n)
+	for i := range out {
+		out[i] = ds.elemFloat(i)
+	}
+	return out, nil
+}
+
+// Float32Matrix returns a named 2-D float dataset flattened row-major with its
+// row and column counts, the shape distances takes.
+func (r *ResultHDF5) Float32Matrix(name string) ([]float32, int, int, error) {
+	return r.h.Float32Matrix(name)
+}
+
+// Int32Matrix returns a named 2-D integer dataset as rows of int32, the shape
+// the neighbors dataset takes. ann-benchmarks pads short rows with -1, so a
+// signed type is kept rather than the uint32 the dataset loader uses.
+func (r *ResultHDF5) Int32Matrix(name string) ([][]int32, error) {
+	ds, err := r.h.dataset(name)
+	if err != nil {
+		return nil, err
+	}
+	if len(ds.shape) != 2 {
+		return nil, fmt.Errorf("hdf5: %q is not 2-D", name)
+	}
+	rows, cols := ds.shape[0], ds.shape[1]
+	out := make([][]int32, rows)
+	for rr := 0; rr < rows; rr++ {
+		row := make([]int32, cols)
+		for c := 0; c < cols; c++ {
+			row[c] = int32(ds.elemFloat(rr*cols + c))
+		}
+		out[rr] = row
+	}
+	return out, nil
 }
 
 // LoadHDF5 reads an ann-benchmarks container into a Data plus its published
