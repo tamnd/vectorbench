@@ -1,0 +1,44 @@
+meta:
+  name: smoke
+  description: tiny inline synthetic run that exercises the full plan grammar
+
+engines:
+  - id: oracle
+    defaults: true
+  - id: vec
+    method: hnsw
+    defaults: true
+    tuned:
+      build:
+        m: [16]
+        ef_construction: [200]
+      effort:
+        ef_search: [16, 64, 128]
+    options:
+      metric: l2
+
+datasets:
+  - id: tiny
+    kind: synthetic
+    metric: l2
+    dim: 32
+    count: 2000
+    queries: 100
+    clusters: 8
+    seed: 7
+
+workloads:
+  - id: static
+    k: 10
+    clients: 1
+
+defaults:
+  repetitions: 1
+  seed: 42
+  warmup: 0s
+  duration: 2s
+  k: 10
+
+output:
+  dir: results
+  formats: [jsonl]
