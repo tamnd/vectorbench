@@ -23,6 +23,64 @@ type Histogram struct {
 	min      uint64
 	max      uint64
 	sum      float64
+
+	// HDR configuration, recorded so the output can state the histogram's
+	// trackable range and precision. Zero values mean the histogram was built
+	// with the raw NewHistogram constructor and carries no declared range.
+	lowest    uint64
+	highest   uint64
+	sigDigits int
+}
+
+// HDRConfig is the trackable range and precision a histogram was configured
+// with, surfaced into the result so a reader knows the bound on every reported
+// percentile. See bench spec doc 06 section 3.4.
+type HDRConfig struct {
+	LowestNs          uint64 `json:"lowest_ns"`
+	HighestNs         uint64 `json:"highest_ns"`
+	SignificantDigits int    `json:"significant_digits"`
+}
+
+// NewHDR returns a histogram configured the way doc 06 section 3.4 pins the
+// latency histogram: a lowest and highest trackable value in nanoseconds and a
+// number of significant digits. The significant-digit count fixes the relative
+// error, so three digits keeps every recorded value within 0.1% of its true
+// value across the whole range. The default latency histogram is
+// NewHDR(1_000, 60_000_000_000, 3): 1µs to 60s at 3 significant digits.
+func NewHDR(lowestNs, highestNs uint64, sigDigits int) *Histogram {
+	if sigDigits < 1 {
+		sigDigits = 3
+	}
+	h := NewHistogram(subBitsForSigDigits(sigDigits))
+	h.lowest = lowestNs
+	h.highest = highestNs
+	h.sigDigits = sigDigits
+	return h
+}
+
+// subBitsForSigDigits picks the sub-bucket bit count that guarantees the
+// requested significant-digit precision. HdrHistogram needs 2*10^digits
+// sub-buckets per power of two; the next power of two at or above that is
+// 1<<subBits, so the relative error is at most 2^-subBits, finer than 10^-digits.
+func subBitsForSigDigits(digits int) uint {
+	want := uint64(2)
+	for i := 0; i < digits; i++ {
+		want *= 10
+	}
+	var bits uint = 1
+	for (uint64(1) << bits) < want {
+		bits++
+	}
+	return bits
+}
+
+// Config reports the HDR configuration, or false when the histogram was built
+// without a declared range.
+func (h *Histogram) Config() (HDRConfig, bool) {
+	if h.highest == 0 && h.sigDigits == 0 {
+		return HDRConfig{}, false
+	}
+	return HDRConfig{LowestNs: h.lowest, HighestNs: h.highest, SignificantDigits: h.sigDigits}, true
 }
 
 // NewHistogram returns a histogram whose relative value error is at most
@@ -78,6 +136,35 @@ func (h *Histogram) Record(ns uint64) {
 	}
 	if ns > h.max {
 		h.max = ns
+	}
+}
+
+// RecordCorrected adds one observation together with the expected interval
+// between scheduled samples, and back-fills the synthetic samples a stall
+// swallowed. When an observed latency runs to several intervals, the slots that
+// could not start during the stall are reconstructed at L-T, L-2T, ... down to
+// T, so the tail reflects the load the engine actually faced rather than only
+// the few requests that happened to be in flight. This is the HdrHistogram
+// coordinated-omission record path from doc 06 section 4.4; the open-loop runner
+// measures intended-time latency directly, and this path is the equivalent
+// back-fill that validates it. With expectedIntervalNs of 0 it is a plain
+// Record.
+func (h *Histogram) RecordCorrected(ns, expectedIntervalNs uint64) {
+	h.Record(ns)
+	if expectedIntervalNs == 0 || ns <= expectedIntervalNs {
+		return
+	}
+	for v := ns - expectedIntervalNs; v >= expectedIntervalNs; v -= expectedIntervalNs {
+		b := h.bucket(v)
+		for b >= len(h.counts) {
+			h.counts = append(h.counts, make([]uint64, len(h.counts)+h.subCount)...)
+		}
+		h.counts[b]++
+		h.total++
+		h.sum += float64(v)
+		if v < h.min {
+			h.min = v
+		}
 	}
 }
 
