@@ -10,19 +10,19 @@ import (
 	"context"
 	"testing"
 
-	"github.com/tamnd/vectorbench/adapter"
 	"github.com/tamnd/vectorbench/dataset"
 	"github.com/tamnd/vectorbench/groundtruth"
 	"github.com/tamnd/vectorbench/metrics"
+	"github.com/tamnd/vectorbench/spi"
 )
 
 // Spec describes how to exercise one engine: the method to build, the effort grid
 // to sweep in increasing order, and whether the engine is exact (oracle), which
 // pins recall at 1.0.
 type Spec struct {
-	Method     adapter.Method
-	Build      adapter.Params
-	EffortGrid []adapter.Params
+	Method     spi.Method
+	Build      spi.Params
+	EffortGrid []spi.Params
 	Exact      bool
 	// RecallFloor is the lowest mean recall the top effort level may report. It
 	// guards against a wiring bug that silently returns garbage ids. Exact engines
@@ -31,7 +31,7 @@ type Spec struct {
 }
 
 // Run builds the engine on a fixed synthetic set and asserts the SPI contract.
-func Run(t *testing.T, eng adapter.Engine, spec Spec) {
+func Run(t *testing.T, eng spi.Engine, spec Spec) {
 	t.Helper()
 	const (
 		k       = 10
@@ -43,7 +43,7 @@ func Run(t *testing.T, eng adapter.Engine, spec Spec) {
 	if err := d.Validate(); err != nil {
 		t.Fatalf("synthetic dataset invalid: %v", err)
 	}
-	metric, err := adapter.ParseMetric(d.Metric)
+	metric, err := spi.ParseMetric(d.Metric)
 	if err != nil {
 		t.Fatalf("metric: %v", err)
 	}
@@ -53,8 +53,8 @@ func Run(t *testing.T, eng adapter.Engine, spec Spec) {
 	}
 
 	ctx := context.Background()
-	ix, err := eng.Build(ctx, adapter.BuildSpec{
-		Vectors:     adapter.NewSliceSource(d.Base, dim),
+	ix, err := eng.Build(ctx, spi.BuildSpec{
+		Vectors:     spi.NewSliceSource(d.Base, dim),
 		Dim:         dim,
 		Metric:      metric,
 		Method:      spec.Method,
@@ -77,7 +77,7 @@ func Run(t *testing.T, eng adapter.Engine, spec Spec) {
 	for level, params := range spec.EffortGrid {
 		got := make([][]uint32, len(q2d))
 		for i, q := range q2d {
-			ids, err := ix.Search(ctx, q, k, adapter.EffortKnob{Level: level, Params: params})
+			ids, err := ix.Search(ctx, q, k, spi.EffortKnob{Level: level, Params: params})
 			if err != nil {
 				t.Fatalf("search at level %d: %v", level, err)
 			}
@@ -112,7 +112,7 @@ func Run(t *testing.T, eng adapter.Engine, spec Spec) {
 	}
 
 	// BatchSearch must agree with the per-query path at the top effort.
-	top := adapter.EffortKnob{Level: len(spec.EffortGrid) - 1, Params: spec.EffortGrid[len(spec.EffortGrid)-1]}
+	top := spi.EffortKnob{Level: len(spec.EffortGrid) - 1, Params: spec.EffortGrid[len(spec.EffortGrid)-1]}
 	batch, err := ix.BatchSearch(ctx, q2d[:5], k, top)
 	if err != nil {
 		t.Fatalf("batch search: %v", err)

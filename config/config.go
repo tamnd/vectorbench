@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/tamnd/vectorbench/adapter"
 	"github.com/tamnd/vectorbench/runner"
+	"github.com/tamnd/vectorbench/spi"
 	"gopkg.in/yaml.v3"
 )
 
@@ -96,17 +96,28 @@ func (e EngineSpec) Cell(profile string, k, warmup, conc int) (runner.Cell, erro
 			ps.Build = e.Defaults.Build
 		}
 	}
-	grid := make([]adapter.Params, len(ps.Effort))
+	grid := make([]spi.Params, len(ps.Effort))
 	for i, m := range ps.Effort {
-		grid[i] = adapter.Params(m)
+		grid[i] = paramsFromInts(m)
 	}
 	return runner.Cell{
-		Profile:     adapter.Profile(profile),
-		Method:      adapter.Method(e.Method),
-		BuildParams: adapter.Params(ps.Build),
+		Profile:     spi.Profile(profile),
+		Method:      spi.Method(e.Method),
+		BuildParams: paramsFromInts(ps.Build),
 		EffortGrid:  grid,
 		K:           k,
 		Warmup:      warmup,
 		Concurrency: conc,
 	}, nil
+}
+
+// paramsFromInts lifts the int-valued YAML knob maps into the SPI's typed bag.
+// The plan grammar only carries integer knobs today; string rules like FAISS
+// nlist "4*sqrt(N)" arrive through a different path when they land.
+func paramsFromInts(m map[string]int) spi.Params {
+	out := make(spi.Params, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
 }

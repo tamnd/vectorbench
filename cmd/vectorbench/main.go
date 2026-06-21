@@ -15,7 +15,7 @@ import (
 	"github.com/charmbracelet/fang"
 	"github.com/spf13/cobra"
 
-	"github.com/tamnd/vectorbench/adapter"
+	"github.com/tamnd/vectorbench/adapters"
 	"github.com/tamnd/vectorbench/config"
 	"github.com/tamnd/vectorbench/dataset"
 	"github.com/tamnd/vectorbench/groundtruth"
@@ -81,7 +81,7 @@ func runCmd() *cobra.Command {
 					if only != "" && es.Name != only {
 						continue
 					}
-					eng, err := adapter.Lookup(es.Name)
+					eng, err := adapters.New(es.Name, adapters.Config{})
 					if err != nil {
 						fmt.Printf("  skip %s: %v\n", es.Name, err)
 						continue
@@ -174,8 +174,12 @@ func listCmd() *cobra.Command {
 		Short: "List the engines compiled into this binary",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			fmt.Println("engines:")
-			for _, name := range adapter.Registered() {
-				eng, _ := adapter.Lookup(name)
+			for _, name := range adapters.Names() {
+				eng, err := adapters.New(name, adapters.Config{})
+				if err != nil {
+					fmt.Printf("  %-12s unavailable: %v\n", name, err)
+					continue
+				}
 				caps := eng.Capabilities()
 				fmt.Printf("  %-12s bridge=%-16s methods=%v filtering=%v streaming=%v\n",
 					name, caps.Bridge, caps.Methods, caps.Filtering, caps.Streaming)
