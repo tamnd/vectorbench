@@ -134,31 +134,50 @@ func sortPointsByRecall(pts []CurvePoint) {
 	})
 }
 
-// markFrontier sets Dominated and OnFrontier on points sorted by recall
-// ascending. Walking from highest recall down, a point is on the frontier iff its
-// QPS is strictly greater than the best QPS seen at any higher recall. Points
-// carrying a disqualify flag are skipped entirely: they stay in the slice, drawn
-// struck through, but cannot define or move the frontier. A non-disqualified
-// duplicate at the same recall and QPS as the running best stays dominated, which
-// keeps the earlier point (already visited at a higher or equal position) on the
-// frontier and is deterministic given the sort.
+// markFrontier sets Dominated and OnFrontier by true Pareto dominance, which is
+// order-independent so two points at the same recall but different QPS resolve the
+// same way regardless of how the slice happens to be sorted. A point is on the
+// frontier iff no other eligible point dominates it: a point q dominates p when q
+// has recall and QPS both at least p's and at least one strictly greater. Two
+// points equal on both axes do not dominate each other, so the tie is broken by
+// record id (the smallest stays on the frontier, the rest are dominated) to keep
+// the result deterministic and to draw one line, not a stack of coincident dots.
+// Points carrying a disqualify flag are skipped entirely: they stay in the slice,
+// drawn struck through, but cannot define, move, or sit on the frontier.
 func markFrontier(pts []CurvePoint) {
-	bestQPS := math.Inf(-1)
-	for i := len(pts) - 1; i >= 0; i-- {
+	for i := range pts {
 		if Disqualifies(pts[i].Flags) {
 			pts[i].OnFrontier = false
 			pts[i].Dominated = false
 			continue
 		}
-		if pts[i].QPS > bestQPS {
-			pts[i].OnFrontier = true
-			pts[i].Dominated = false
-			bestQPS = pts[i].QPS
-		} else {
-			pts[i].OnFrontier = false
-			pts[i].Dominated = true
+		dominated := false
+		for j := range pts {
+			if i == j || Disqualifies(pts[j].Flags) {
+				continue
+			}
+			if dominates(pts[j], pts[i]) {
+				dominated = true
+				break
+			}
+			// Full tie on both axes: keep the smaller record id, dominate the rest.
+			if pts[j].RecallAtK == pts[i].RecallAtK && pts[j].QPS == pts[i].QPS && pts[j].RecordID < pts[i].RecordID {
+				dominated = true
+				break
+			}
 		}
+		pts[i].OnFrontier = !dominated
+		pts[i].Dominated = dominated
 	}
+}
+
+// dominates reports whether q strictly Pareto-dominates p: at least as good on
+// both recall and QPS, and strictly better on at least one.
+func dominates(q, p CurvePoint) bool {
+	if q.RecallAtK < p.RecallAtK || q.QPS < p.QPS {
+		return false
+	}
+	return q.RecallAtK > p.RecallAtK || q.QPS > p.QPS
 }
 
 // Compare aligns a set of curves over the same (dataset, workload, k) onto a

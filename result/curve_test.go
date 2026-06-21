@@ -54,6 +54,34 @@ func TestBuildCurvesMarksFrontier(t *testing.T) {
 	}
 }
 
+func TestFrontierDropsDominatedTiesAtSameRecall(t *testing.T) {
+	// Three points share recall 1.0 at different QPS, as a saturated index sweep
+	// does: only the highest-QPS one is on the frontier, the slower two are
+	// dominated, independent of slice order.
+	recs := []MeasurementRecord{
+		rec(1.0, 5000, 256),
+		rec(1.0, 14000, 64),
+		rec(1.0, 11000, 128),
+		rec(0.99, 20000, 16),
+	}
+	curves := BuildCurves(recs)
+	byEffort := map[int]CurvePoint{}
+	for _, p := range curves[0].Points {
+		byEffort[p.Effort["ef_search"].(int)] = p
+	}
+	if !byEffort[64].OnFrontier {
+		t.Error("the highest-QPS point at recall 1.0 (ef 64) should be on the frontier")
+	}
+	for _, ef := range []int{128, 256} {
+		if byEffort[ef].OnFrontier {
+			t.Errorf("a lower-QPS point at the same recall (ef %d) is dominated and must be off the frontier", ef)
+		}
+	}
+	if !byEffort[16].OnFrontier {
+		t.Error("the lower-recall higher-QPS point (ef 16) should be on the frontier")
+	}
+}
+
 func TestDisqualifiedPointOffFrontier(t *testing.T) {
 	dq := NewFlag("oom_killed", "killed")
 	recs := []MeasurementRecord{
