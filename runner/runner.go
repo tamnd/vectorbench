@@ -187,7 +187,7 @@ func runEffort(ctx context.Context, idx spi.Index, queries [][]float32, truth *g
 	}
 	elapsed := time.Since(t0).Nanoseconds()
 
-	recall := metrics.MeanRecall(got, truth.Neighbors, cell.K)
+	recall := truth.MeanRecall(got, cell.K)
 	return metrics.SummaryFrom(hist, recall, len(queries), elapsed, conc, "closed"), nil
 }
 
