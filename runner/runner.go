@@ -35,11 +35,11 @@ type Cell struct {
 // Run executes one cell against one dataset and ground truth and returns the
 // result record. The caller supplies the engine, the dataset, and the truth so
 // the runner stays free of engine and dataset specifics.
-func Run(ctx context.Context, eng spi.Engine, d *dataset.Data, truth *groundtruth.Truth, cell Cell, runID string, tool result.ToolInfo) (*result.Record, error) {
+func Run(ctx context.Context, eng spi.Engine, d *dataset.Data, truth *groundtruth.Truth, cell Cell, runID string, tool result.ToolInfo) (*result.Record, []result.MeasurementRecord, error) {
 	caps := eng.Capabilities()
 	metric, err := spi.ParseMetric(d.Metric)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	spec := spi.BuildSpec{
@@ -60,7 +60,7 @@ func Run(ctx context.Context, eng spi.Engine, d *dataset.Data, truth *groundtrut
 	buildMs := float64(time.Since(t0).Microseconds()) / 1000.0
 	if err != nil {
 		stopRSS()
-		return nil, fmt.Errorf("build %s on %s: %w", eng.Name(), d.Name, err)
+		return nil, nil, fmt.Errorf("build %s on %s: %w", eng.Name(), d.Name, err)
 	}
 	defer idx.Close()
 
@@ -76,20 +76,24 @@ func Run(ctx context.Context, eng spi.Engine, d *dataset.Data, truth *groundtrut
 		for i := 0; i < warm; i++ {
 			if _, err := idx.Search(ctx, queries[i], cell.K, ek); err != nil {
 				stopRSS()
-				return nil, fmt.Errorf("warmup: %w", err)
+				return nil, nil, fmt.Errorf("warmup: %w", err)
 			}
 		}
 	}
 
 	var points []result.Point
+	var hists []*metrics.Histogram
+	var sums []metrics.Summary
 	for level, eff := range cell.EffortGrid {
 		ek := spi.EffortKnob{Level: level, Params: eff}
-		sum, err := runEffort(ctx, idx, queries, truth, cell, ek)
+		sum, hist, err := runEffort(ctx, idx, queries, truth, cell, ek)
 		if err != nil {
 			stopRSS()
-			return nil, fmt.Errorf("effort level %d: %w", level, err)
+			return nil, nil, fmt.Errorf("effort level %d: %w", level, err)
 		}
 		points = append(points, result.Point{Level: level, Effort: eff, Summary: sum})
+		hists = append(hists, hist)
+		sums = append(sums, sum)
 	}
 
 	stopRSS()
@@ -126,13 +130,25 @@ func Run(ctx context.Context, eng spi.Engine, d *dataset.Data, truth *groundtrut
 		rec.Notes = append(rec.Notes, "dataset is synthetic; numbers are not comparable to published runs on named datasets")
 	}
 	rec.Notes = append(rec.Notes, "V0 load model: closed-loop, measured wall time over the query set")
-	return rec, nil
+
+	v1recs, err := buildV1Records(eng, d, truth, cell, hists, sums, runID, tool, cellV1{
+		buildMs:    buildMs,
+		indexBytes: ibytes,
+		peakRSSMB:  rec.PeakRSSMB,
+		stampedAt:  time.Now().UTC(),
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("build v1 records: %w", err)
+	}
+	return rec, v1recs, nil
 }
 
 // runEffort runs the full query set at one effort level under the cell's loop
-// model and rolls up the summary. V0 is the closed loop: drive the queries with
+// model and rolls up the summary. It returns the latency histogram alongside the
+// summary so the caller can serialize the full HDR distribution into a V1 record,
+// not just the scalar percentiles. V0 is the closed loop: drive the queries with
 // a fixed pool of workers, back to back, and read max throughput.
-func runEffort(ctx context.Context, idx spi.Index, queries [][]float32, truth *groundtruth.Truth, cell Cell, ek spi.EffortKnob) (metrics.Summary, error) {
+func runEffort(ctx context.Context, idx spi.Index, queries [][]float32, truth *groundtruth.Truth, cell Cell, ek spi.EffortKnob) (metrics.Summary, *metrics.Histogram, error) {
 	conc := cell.Concurrency
 	if conc < 1 {
 		conc = 1
@@ -183,14 +199,14 @@ func runEffort(ctx context.Context, idx spi.Index, queries [][]float32, truth *g
 			hist.Record(r.ns)
 		case err := <-errc:
 			if err != nil {
-				return metrics.Summary{}, err
+				return metrics.Summary{}, nil, err
 			}
 		}
 	}
 	elapsed := time.Since(t0).Nanoseconds()
 
 	recall := truth.MeanRecall(got, cell.K)
-	return metrics.SummaryFrom(hist, recall, len(queries), elapsed, conc, "closed"), nil
+	return metrics.SummaryFrom(hist, recall, len(queries), elapsed, conc, "closed"), hist, nil
 }
 
 func seedFor(runID string) int64 {

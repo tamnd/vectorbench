@@ -21,6 +21,7 @@ type RecordWriter struct {
 	mu       sync.Mutex
 	pending  int
 	syncEach int
+	closed   bool
 }
 
 // NewRecordWriter opens path for append and returns a writer that fsyncs every
@@ -70,10 +71,28 @@ func (w *RecordWriter) Append(r *MeasurementRecord) error {
 	return nil
 }
 
-// Close flushes and fsyncs any buffered records, then closes the file.
+// AppendAll writes a slice of records in order, stopping at the first that fails
+// to validate or write. It is the per-cell convenience over Append: a cell's
+// whole effort sweep lands in one call.
+func (w *RecordWriter) AppendAll(recs []MeasurementRecord) error {
+	for i := range recs {
+		if err := w.Append(&recs[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Close flushes and fsyncs any buffered records, then closes the file. It is safe
+// to call twice; the second call is a no-op so a deferred Close after an explicit
+// one does not error.
 func (w *RecordWriter) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.closed {
+		return nil
+	}
+	w.closed = true
 	if err := w.bw.Flush(); err != nil {
 		return err
 	}

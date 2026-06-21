@@ -40,6 +40,7 @@ var flagRegistry = map[string]flagSpec{
 	"quantization_lossy":       {SeverityInfo, "06-metrics-and-methodology.md#recall"},
 	"prefetched_cache":         {SeverityWarn, "07-fairness-and-reproducibility.md#cold-start"},
 	"nonstandard_groundtruth":  {SeverityDisqualify, "06-metrics-and-methodology.md#ground-truth"},
+	"synthetic_dataset":        {SeverityInfo, "04-datasets-and-ground-truth.md#synthetic"},
 	"effort_knob_clamped":      {SeverityWarn, "03-engine-adapter-spi.md#effort"},
 	"ingested_annbenchmarks":   {SeverityInfo, "08-results-schema-and-publication.md#annbenchmarks-interop"},
 	"latency_partial_vdbbench": {SeverityInfo, "08-results-schema-and-publication.md#vdbbench-interop"},

@@ -57,9 +57,25 @@ func runCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			runID := fmt.Sprintf("run-%d", time.Now().UnixNano())
+			runID, err := result.NewRunID()
+			if err != nil {
+				return err
+			}
 			tool := result.ToolInfo{Name: "vectorbench", Version: version, Commit: commit}
 			ctx := cmd.Context()
+
+			// V1 records stream into one append-only jsonl for the whole run, fsynced
+			// per record so a crash mid-run keeps every cell finished so far. The V0
+			// per-cell json files are still written next to it for the existing report
+			// path.
+			startedAt := time.Now().UTC()
+			recordsPath := filepath.Join(outDir, "runs", runID, "records.jsonl")
+			recordWriter, err := result.NewRecordWriter(recordsPath, 1)
+			if err != nil {
+				return err
+			}
+			defer recordWriter.Close()
+			var allV1 []result.MeasurementRecord
 
 			total, ok := 0, 0
 			for _, ds := range plan.Datasets {
@@ -93,7 +109,7 @@ func runCmd() *cobra.Command {
 							fmt.Printf("  %s/%s: %v\n", es.Name, profile, err)
 							continue
 						}
-						rec, err := runner.Run(ctx, eng, d, truth, cell, runID, tool)
+						rec, v1recs, err := runner.Run(ctx, eng, d, truth, cell, runID, tool)
 						if err != nil {
 							fmt.Printf("  %s/%s FAILED: %v\n", es.Name, profile, err)
 							continue
@@ -102,13 +118,50 @@ func runCmd() *cobra.Command {
 						if err != nil {
 							return err
 						}
+						if err := recordWriter.AppendAll(v1recs); err != nil {
+							return fmt.Errorf("write v1 records for %s/%s: %w", es.Name, profile, err)
+						}
+						allV1 = append(allV1, v1recs...)
 						ok++
 						fmt.Printf("  %s/%s: %s\n", es.Name, profile, summarize(rec))
 						_ = path
 					}
 				}
 			}
+			if err := recordWriter.Close(); err != nil {
+				return err
+			}
+
+			// The run summary is the rolled-up view: the environment captured once,
+			// the Pareto curves derived from the records, and the counts. It references
+			// the records.jsonl rather than duplicating the per-query histograms.
+			failures := 0
+			for i := range allV1 {
+				if allV1[i].Failure != nil {
+					failures++
+				}
+			}
+			summary := &result.RunResult{
+				SchemaVersion:      result.SchemaVersion,
+				RunID:              runID,
+				StartedAt:          startedAt,
+				FinishedAt:         time.Now().UTC(),
+				VectorbenchSHA:     commit,
+				VectorbenchVersion: version,
+				PlanPath:           planPath,
+				Environment:        result.CaptureEnvironment(startedAt, commit, version, ""),
+				Curves:             result.BuildCurves(allV1),
+				RecordsRef:         "records.jsonl",
+				RecordCount:        len(allV1),
+				FailureCount:       failures,
+			}
+			summaryPath := filepath.Join(outDir, "runs", runID, "summary.json")
+			if err := result.WriteSummary(summaryPath, summary); err != nil {
+				return err
+			}
+
 			fmt.Printf("done: %d/%d cells, results in %s\n", ok, total, outDir)
+			fmt.Printf("v1 run bundle: %s (%d records, %d curves)\n", filepath.Dir(recordsPath), len(allV1), len(summary.Curves))
 			return nil
 		},
 	}
