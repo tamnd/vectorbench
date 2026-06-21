@@ -1,0 +1,38 @@
+# The CI smoke plan: a tiny synthetic dataset, every in-process engine, a short
+# effort grid, the static workload. It confirms the harness builds, the oracle
+# reports recall 1.0, and both adapters produce a valid curve in a few seconds.
+# See bench spec doc 10 section 3.8 and doc 11 section 3.8.
+name: smoke
+k: 10
+warmup: 100
+concurrency: 1
+profiles: [defaults]
+
+datasets:
+  - name: synthetic-10k
+    kind: synthetic
+    metric: l2
+    dim: 64
+    count: 10000
+    queries: 500
+    clusters: 50
+    seed: 42
+
+engines:
+  - name: oracle
+    method: flat
+    defaults:
+      build: {}
+      effort:
+        - {}
+
+  - name: vec
+    method: hnsw
+    defaults:
+      build: {M: 16, ef_construction: 200}
+      effort:
+        - {ef_search: 16}
+        - {ef_search: 32}
+        - {ef_search: 64}
+        - {ef_search: 128}
+        - {ef_search: 256}
