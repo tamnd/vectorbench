@@ -1,0 +1,14 @@
+vectorbench
+Copyright (c) 2026 Duc-Tam Nguyen
+
+This product bundles hnswlib headers, used under the cgo hnswlib adapter, which
+are licensed under the Apache License 2.0:
+
+  hnswlib
+  https://github.com/nmslib/hnswlib
+  Copyright (c) the hnswlib authors
+  Licensed under the Apache License, Version 2.0
+
+See adapters/hnswlib/cpp/PROVENANCE.md for the pinned commit and details. The
+hnswlib headers compile in only under the `hnswlib` build tag; the default
+binary does not include them.
