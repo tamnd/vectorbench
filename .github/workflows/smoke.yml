@@ -1,0 +1,164 @@
+name: smoke
+
+# The per-PR smoke tier from bench spec doc 10 section 6.1.
+# It proves the harness and every adapter still build and run end to end and that
+# recall is in a sane range, all on a tiny fixture that fits a hosted runner in a
+# couple of minutes.
+# It asserts nothing about absolute timing, because a hosted runner's clock is
+# noise (doc 10 section 2.1).
+# Correctness and recall gates are hard here, timing is advisory or absent.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Cancel a stale in-progress smoke run when a new commit lands on the same ref.
+concurrency:
+  group: smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (${{ matrix.tags }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Exercise every build configuration so the cgo and container adapters
+        # are proven to compile, not just the pure-Go default set (doc 10 section
+        # 6.3).
+        # In this repo the cgo adapters sit behind the hnswlib build tag.
+        tags:
+          - ""                 # default: in-process Go adapters only
+          - "hnswlib"          # cgo adapters: hnswlib today, faiss/usearch next
+          - "hnswlib,container" # plus network and container adapters
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: true
+
+      # The cgo adapters need their native libraries present to link.
+      - name: Install native deps for cgo adapters
+        if: contains(matrix.tags, 'hnswlib')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential
+
+      - name: Build all packages
+        run: |
+          if [ -z "${{ matrix.tags }}" ]; then
+            go build ./...
+          else
+            go build -tags '${{ matrix.tags }}' ./...
+          fi
+
+      - name: Vet
+        run: |
+          if [ -z "${{ matrix.tags }}" ]; then
+            go vet ./...
+          else
+            go vet -tags '${{ matrix.tags }}' ./...
+          fi
+
+  neutrality-grep:
+    name: neutrality grep gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      # The core packages must not branch on an engine name (charter rule C9).
+      # vec may appear only as a registry string key and in test fixtures.
+      - name: No engine-name branches in core
+        run: |
+          if grep -REn 'Name\(\)\s*==\s*"vec"|== EngineVec|case "vec"' \
+               runner/ metrics/ dataset/ report/ ; then
+            echo "C9 violation: core package branches on engine identity"
+            exit 1
+          fi
+
+  test:
+    name: unit and conformance
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: true
+
+      - name: Install native deps for cgo adapters
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential
+
+      # Unit tests across the harness core, including the fairness determinism and
+      # variance helpers and the regression gate.
+      - name: Unit tests
+        run: go test ./...
+
+      # Adapter conformance: every adapter must honor the Engine SPI contract from
+      # doc 03 before its numbers are trusted (doc 10 section 7).
+      - name: Adapter conformance suite
+        run: go test -run TestConformance ./adapters/...
+
+  recall-sanity:
+    name: quick preset recall sanity
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: true
+
+      # Run the quick preset: the ~10k-vector smoke fixture, clearly a smoke
+      # fixture, never published. Proves the pipeline runs end to end without a
+      # panic and emits a well-formed result (doc 10 section 1.2 step 3).
+      - name: Run quick preset
+        run: go run ./cmd/vectorbench run -p configs/plans/smoke.yaml -o results
+
+      # Render the report so a reader sees the smoke curve in the run log.
+      - name: Render report
+        run: go run ./cmd/vectorbench report -i results --md results/report.md
+
+      - name: Show report
+        run: cat results/report.md
+
+      # Recall sanity and SLO proxy, shape and recall only, never timing (doc 10
+      # sections 1.2 step 4 and 3.3). The report --assert flag and the vec-slo
+      # proxy plan land with the CLI work in doc 09; until then these steps are the
+      # shape the spec specifies, kept here so the gate is wired the moment the
+      # subcommand exists.
+      # - name: Assert recall floor
+      #   run: go run ./cmd/vectorbench report -i results --assert 'recall@10>=0.90'
+      # - name: Run SLO proxy (shape and recall only, tagged proxy:true)
+      #   run: |
+      #     go run ./cmd/vectorbench run -p configs/plans/vec-slo-proxy.yaml -o results-slo-proxy
+      #     go run ./cmd/vectorbench report -i results-slo-proxy \
+      #       --assert 'recall@10>=0.95' \
+      #       --assert 'curve.qps.monotone-decreasing' \
+      #       --assert 'curve.recall.monotone-increasing'
+
+      - name: Upload smoke artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-results
+          path: |
+            results/
+          retention-days: 7

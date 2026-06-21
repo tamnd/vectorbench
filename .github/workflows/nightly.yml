@@ -1,0 +1,216 @@
+name: scheduled-bench
+
+# The scheduled tier from bench spec doc 10 section 6.2.
+# It runs the real plans at full size on the pinned self-hosted reference
+# machine, asserts the vec SLO timing gate, compares against the stored baseline,
+# commits the regression history, and publishes the leaderboard.
+# Timing gates are advisory unless the run lands on the reference-machine label,
+# because only that box can time honestly (doc 10 section 2.3).
+
+on:
+  schedule:
+    # Nightly SLO and small-field run at 03:00 UTC.
+    - cron: "0 3 * * *"
+    # Weekly full neutral matrix, Sunday 04:00 UTC.
+    - cron: "0 4 * * 0"
+  workflow_dispatch:
+    inputs:
+      plan:
+        description: "Plan to run (default: nightly SLO)"
+        required: false
+        default: "configs/plans/nightly-slo.yaml"
+
+# Never let two heavy runs overlap on the reference machine.
+# A new run cancels a stale one rather than fighting it for the CPU, which would
+# wreck the timing it is trying to measure.
+concurrency:
+  group: scheduled-bench
+  cancel-in-progress: true
+
+permissions:
+  contents: write   # to commit regression history and publish gh-pages
+
+jobs:
+  # Pick which plan to run based on which cron fired or the dispatch input.
+  select-plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      plan: ${{ steps.pick.outputs.plan }}
+      full: ${{ steps.pick.outputs.full }}
+    steps:
+      - id: pick
+        run: |
+          if [ "${{ github.event.schedule }}" = "0 4 * * 0" ]; then
+            echo "plan=configs/plans/full-neutral.yaml" >> "$GITHUB_OUTPUT"
+            echo "full=true" >> "$GITHUB_OUTPUT"
+          elif [ -n "${{ github.event.inputs.plan }}" ]; then
+            echo "plan=${{ github.event.inputs.plan }}" >> "$GITHUB_OUTPUT"
+            echo "full=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "plan=configs/plans/nightly-slo.yaml" >> "$GITHUB_OUTPUT"
+            echo "full=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  bench:
+    name: benchmark on reference machine
+    needs: select-plan
+    # The pinned self-hosted reference machine (doc 07).
+    # The label pair identifies the exact box, and timing gates are only valid
+    # here.
+    runs-on: [self-hosted, vectorbench-reference]
+    # Generous but bounded: a full matrix can run hours, but a hang must not burn
+    # the machine for a day.
+    timeout-minutes: 480
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+
+      - name: Build vectorbench (cgo and container adapters)
+        run: go build -tags 'hnswlib,container' -o vectorbench ./cmd/vectorbench
+
+      # Datasets are large and immutable once downloaded.
+      # Cache by the content hash of the dataset lock so SIFT, GIST, and friends
+      # download once and reuse across runs (doc 10 section 8.1).
+      - name: Cache datasets
+        uses: actions/cache@v4
+        with:
+          path: ~/vectorbench-data
+          key: datasets-${{ hashFiles('configs/plans/datasets.lock') }}
+
+      # Fetch and verify the datasets the plan needs against their checksums.
+      # The data sync subcommand lands with the CLI work in doc 09; this step is
+      # the shape the spec shows (doc 10 section 6.2).
+      - name: Fetch and verify datasets
+        run: |
+          go run ./cmd/vectorbench fetch \
+            --plan ${{ needs.select-plan.outputs.plan }} \
+            --dir ~/vectorbench-data --verify
+
+      # Network engines run as servers under docker compose, pinned by digest.
+      # Pull and cache the pinned images, then bring the stack up and wait for
+      # health (doc 10 section 6.4).
+      - name: Start network engines
+        if: needs.select-plan.outputs.full == 'true'
+        run: |
+          docker compose -f docker/compose.yaml pull
+          docker compose -f docker/compose.yaml up -d --wait
+
+      # Restore the stored baseline for the (engine version, harness SHA) keys so
+      # the run can compare against it (doc 10 section 4.1).
+      # The baseline subcommand lands with the CLI work in doc 09.
+      - name: Restore regression baseline
+        run: go run ./cmd/vectorbench baseline pull --dir ~/vectorbench-data/baselines
+
+      # The run itself: full plan, full sweep, two configs per engine, provenance
+      # recorded. The reference machine makes the timing valid.
+      - name: Run plan
+        run: |
+          go run ./cmd/vectorbench run \
+            -p ${{ needs.select-plan.outputs.plan }} \
+            -o results
+
+      # The vec SLO gate, binding on the reference machine.
+      # It reads the curve, finds the recall@10 >= 0.95 operating point, and
+      # asserts QPS and latency there with the variance band (doc 10 section 3).
+      # It exits non-zero on failure.
+      # The report --assert and --variance-band flags land with the CLI work in
+      # doc 09; this step is the shape the spec shows.
+      - name: vec SLO gate
+        run: |
+          go run ./cmd/vectorbench report -i results \
+            --engine vec \
+            --assert 'recall@10>=0.95' \
+            --assert 'at(recall@10=0.95).qps>10000' \
+            --assert 'at(recall@10=0.95).p50<1ms' \
+            --assert 'at(recall@10=0.95).p99<5ms' \
+            --variance-band-from results
+
+      # Regression comparison against the baseline.
+      # It flags QPS-at-fixed-recall drops past the band, recall drops, RSS and
+      # build-time growth past threshold, and tail-latency growth past the band
+      # (doc 10 section 4.2). A regression in a gated dimension exits non-zero, a
+      # competitor move annotates only.
+      # The compare subcommand lands with the CLI work in doc 09.
+      - name: Regression check
+        run: |
+          go run ./cmd/vectorbench compare results \
+            --baseline ~/vectorbench-data/baselines \
+            --gate-engine vec \
+            --report regression.json
+
+      # Render the plots and the leaderboard from the result (doc 08 and 09).
+      # The --plots and --leaderboard flags land with the CLI work in doc 09.
+      - name: Generate plots and leaderboard
+        run: |
+          go run ./cmd/vectorbench report -i results --plots --out-dir site/
+          go run ./cmd/vectorbench report -i results --leaderboard --out-dir site/
+
+      # Update the baseline only from a green, no-regression run (doc 10 section
+      # 4.4). If the SLO gate or the regression check failed, this step is skipped
+      # because the job already exited non-zero.
+      # The baseline subcommand lands with the CLI work in doc 09.
+      - name: Update baseline
+        if: success()
+        run: |
+          go run ./cmd/vectorbench baseline update results \
+            --dir ~/vectorbench-data/baselines
+          go run ./cmd/vectorbench baseline push --dir ~/vectorbench-data/baselines
+
+      # Commit the regression-history series so the historical view persists (doc
+      # 08 owns the schema, this writes to its path, doc 10 section 9.3).
+      - name: Commit regression history
+        if: always()
+        run: |
+          git config user.name "vectorbench-ci"
+          git config user.email "ci@vectorbench.invalid"
+          mkdir -p history
+          cp regression.json history/$(date -u +%Y-%m-%d).json
+          git add history/
+          git commit -m "regression history $(date -u +%Y-%m-%d)" || echo "no change"
+          git push || echo "nothing to push"
+
+      # Always upload the raw result and the regression report, pass or fail, so a
+      # failed run is debuggable (doc 10 section 9.1).
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scheduled-results-${{ github.run_id }}
+          path: |
+            results/
+            regression.json
+            site/
+          retention-days: 90
+
+      # Tear the network engines down regardless of outcome so a failed run does
+      # not leave containers holding the machine's RAM (doc 10 section 6.4).
+      - name: Stop network engines
+        if: always() && needs.select-plan.outputs.full == 'true'
+        run: docker compose -f docker/compose.yaml down -v
+
+  publish:
+    name: publish leaderboard to gh-pages
+    needs: bench
+    if: success()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: scheduled-results-${{ github.run_id }}
+          path: ./artifact
+      # Publish the rendered leaderboard site.
+      # The historical series lives in the committed history/ path, this publishes
+      # the current view with keep_files so historical pages are not clobbered
+      # (doc 10 section 9.2).
+      - name: Deploy to gh-pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./artifact/site
+          keep_files: true
