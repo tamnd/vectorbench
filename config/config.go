@@ -28,7 +28,7 @@ type Plan struct {
 // in-process; a fvecs/fbin dataset is read from a local path.
 type DatasetSpec struct {
 	Name      string `yaml:"name"`
-	Kind      string `yaml:"kind"`   // "synthetic", "fvecs", "fbin"
+	Kind      string `yaml:"kind"`   // "synthetic", "fvecs", "fbin", "hdf5"
 	Metric    string `yaml:"metric"` // "l2", "cosine", "angular", "ip"
 	Dim       int    `yaml:"dim"`
 	Count     int    `yaml:"count"`

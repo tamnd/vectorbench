@@ -12,7 +12,6 @@ import (
 
 	"github.com/tamnd/vectorbench/dataset"
 	"github.com/tamnd/vectorbench/groundtruth"
-	"github.com/tamnd/vectorbench/metrics"
 	"github.com/tamnd/vectorbench/spi"
 )
 
@@ -91,7 +90,7 @@ func Run(t *testing.T, eng spi.Engine, spec Spec) {
 			}
 			got[i] = ids
 		}
-		recall := metrics.MeanRecall(got, truth.Neighbors, k)
+		recall := truth.MeanRecall(got, k)
 		if recall < 0 || recall > 1.0001 {
 			t.Fatalf("recall %.4f at level %d out of [0,1]", recall, level)
 		}
