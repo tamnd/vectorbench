@@ -44,17 +44,18 @@ func MeanRecall(got [][]uint32, truth [][]uint32, k int) float64 {
 // the latency distribution, and the build and footprint numbers. It is what one
 // row of a result record carries.
 type Summary struct {
-	Recall      float64 `json:"recall"`
-	QPS         float64 `json:"qps"`
-	P50ms       float64 `json:"p50_ms"`
-	P95ms       float64 `json:"p95_ms"`
-	P99ms       float64 `json:"p99_ms"`
-	P999ms      float64 `json:"p999_ms"`
-	Maxms       float64 `json:"max_ms"`
-	Meanms      float64 `json:"mean_ms"`
-	Queries     int     `json:"queries"`
-	Concurrency int     `json:"concurrency"`
-	Loop        string  `json:"loop"` // "closed" or "open"
+	Recall      float64    `json:"recall"`
+	QPS         float64    `json:"qps"`
+	P50ms       float64    `json:"p50_ms"`
+	P95ms       float64    `json:"p95_ms"`
+	P99ms       float64    `json:"p99_ms"`
+	P999ms      float64    `json:"p999_ms"`
+	Maxms       float64    `json:"max_ms"`
+	Meanms      float64    `json:"mean_ms"`
+	Queries     int        `json:"queries"`
+	Concurrency int        `json:"concurrency"`
+	Loop        string     `json:"loop"` // "closed" or "open"
+	HDR         *HDRConfig `json:"hdr,omitempty"`
 }
 
 // SummaryFrom rolls a latency histogram, a query count, and a wall-clock elapsed
@@ -66,6 +67,10 @@ func SummaryFrom(h *Histogram, recall float64, queries int, elapsedNs int64, con
 	qps := 0.0
 	if elapsedNs > 0 {
 		qps = float64(queries) / (float64(elapsedNs) / 1e9)
+	}
+	var hdr *HDRConfig
+	if cfg, ok := h.Config(); ok {
+		hdr = &cfg
 	}
 	return Summary{
 		Recall:      recall,
@@ -79,5 +84,6 @@ func SummaryFrom(h *Histogram, recall float64, queries int, elapsedNs int64, con
 		Queries:     queries,
 		Concurrency: concurrency,
 		Loop:        loop,
+		HDR:         hdr,
 	}
 }

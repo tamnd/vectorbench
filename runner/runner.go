@@ -137,7 +137,9 @@ func runEffort(ctx context.Context, idx spi.Index, queries [][]float32, truth *g
 	if conc < 1 {
 		conc = 1
 	}
-	hist := metrics.NewHistogram(6)
+	// The latency histogram is pinned by doc 06 section 3.4: 1µs to 60s at 3
+	// significant digits, so every reported percentile is good to 0.1%.
+	hist := metrics.NewHDR(1_000, 60_000_000_000, 3)
 	got := make([][]uint32, len(queries))
 
 	type job struct{ i int }
