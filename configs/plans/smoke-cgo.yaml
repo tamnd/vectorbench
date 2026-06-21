@@ -1,0 +1,49 @@
+# The cgo smoke plan: the same tiny synthetic dataset as smoke.yaml, with the
+# hnswlib cgo adapter added next to vec so a single run draws both curves on one
+# axis. Requires a binary built with `-tags hnswlib`. See bench spec doc 11
+# section 3.3 (the V0 walking skeleton: vec plus hnswlib in one invocation).
+name: smoke-cgo
+k: 10
+warmup: 100
+concurrency: 1
+profiles: [defaults]
+
+datasets:
+  - name: synthetic-10k
+    kind: synthetic
+    metric: l2
+    dim: 64
+    count: 10000
+    queries: 500
+    clusters: 50
+    seed: 42
+
+engines:
+  - name: oracle
+    method: flat
+    defaults:
+      build: {}
+      effort:
+        - {}
+
+  - name: vec
+    method: hnsw
+    defaults:
+      build: {M: 16, ef_construction: 200}
+      effort:
+        - {ef_search: 16}
+        - {ef_search: 32}
+        - {ef_search: 64}
+        - {ef_search: 128}
+        - {ef_search: 256}
+
+  - name: hnswlib
+    method: hnsw
+    defaults:
+      build: {M: 16, ef_construction: 200}
+      effort:
+        - {ef_search: 16}
+        - {ef_search: 32}
+        - {ef_search: 64}
+        - {ef_search: 128}
+        - {ef_search: 256}
