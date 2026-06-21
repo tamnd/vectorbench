@@ -41,6 +41,20 @@ func (d DatasetSpec) Materialize() (*dataset.Data, error) {
 			Count: len(base) / dim, Queries: len(query) / dim,
 		}
 		return out, out.Validate()
+	case "hdf5":
+		// An ann-benchmarks container holds base, query, and its own ground
+		// truth in one file. The harness recomputes exact ground truth from
+		// base and query so every engine is scored against one consistent set,
+		// so the published neighbors are dropped here. The metric comes from the
+		// file's `distance` attribute unless the spec overrides it.
+		out, _, _, err := dataset.LoadHDF5(d.Name, d.BaseFile)
+		if err != nil {
+			return nil, err
+		}
+		if d.Metric != "" {
+			out.Metric = d.Metric
+		}
+		return out, out.Validate()
 	}
 	return nil, fmt.Errorf("dataset %q: unknown kind %q", d.Name, d.Kind)
 }

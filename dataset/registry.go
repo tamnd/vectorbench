@@ -220,7 +220,7 @@ func standardDatasets() []RegistryEntry {
 			QueryDist: "in-distribution", Format: "hdf5", MemoryRegime: "in-ram",
 			Files:   []FileSpec{{Role: "base", Mirrors: []string{annBenchmarks + "lastfm-64-dot.hdf5"}}},
 			License: "registry:lastfm-research", Citation: "LastFM (ann-benchmarks mirror)",
-			Notes:   "max-inner-product set; the 65th dimension augments the 64-dim embedding for the MIPS-to-cosine reduction",
+			Notes: "max-inner-product set; the 65th dimension augments the 64-dim embedding for the MIPS-to-cosine reduction",
 		},
 		{
 			ID: "kosarak-jaccard", BaseCount: 74_962, QueryCount: 500, Dim: 27_983,
@@ -249,7 +249,7 @@ func standardDatasets() []RegistryEntry {
 			QueryDist: "ood", Format: "fbin", MemoryRegime: "larger-than-ram",
 			Files:   []FileSpec{{Role: "base", Mirrors: []string{"https://big-ann-benchmarks.com/neurips21.html"}}},
 			License: "registry:yandex-research", Citation: "Yandex Text-to-Image (big-ann-benchmarks.com/neurips21.html)",
-			Notes:   "out-of-distribution: image base vectors, text query vectors",
+			Notes: "out-of-distribution: image base vectors, text query vectors",
 		},
 		{
 			ID: "yfcc-10m-filtered", BaseCount: 10_000_000, QueryCount: 100_000, Dim: 192,
@@ -260,7 +260,7 @@ func standardDatasets() []RegistryEntry {
 				{Role: "metadata", Mirrors: []string{"https://big-ann-benchmarks.com/neurips23.html"}, Compression: "gzip"},
 			},
 			License: "registry:yfcc-cc", Citation: "YFCC-100M filtered track (big-ann-benchmarks.com/neurips23.html)",
-			Notes:   "CLIP base with per-vector tag predicates carried as a CSR 0/1 metadata matrix",
+			Notes: "CLIP base with per-vector tag predicates carried as a CSR 0/1 metadata matrix",
 		},
 		{
 			ID: "sparse-msmarco-full", BaseCount: 8_841_823, QueryCount: 6_980, Dim: 100_000,
@@ -268,7 +268,7 @@ func standardDatasets() []RegistryEntry {
 			QueryDist: "in-distribution", Format: "csr", MemoryRegime: "in-ram",
 			Files:   []FileSpec{{Role: "base", Mirrors: []string{"https://github.com/harsha-simhadri/big-ann-benchmarks/blob/main/dataset_preparation/sparse_dataset.md"}, Compression: "gzip"}},
 			License: "registry:msmarco", Citation: "MS-MARCO SPLADE sparse (microsoft.github.io/msmarco, github.com/naver/splade)",
-			Notes:   "report recall@10; stores top-100",
+			Notes: "report recall@10; stores top-100",
 		},
 	}
 }
@@ -283,7 +283,7 @@ func derivedDatasets() []RegistryEntry {
 			QueryDist: "in-distribution", Format: "bvecs", MemoryRegime: "in-ram",
 			Derived: &Derivation{Kind: "prefix", Parent: "bigann-1b", Start: 0, End: 10_000_000},
 			License: "registry:texmex-research", Citation: "BIGANN 10M prefix",
-			Notes:   "first 10M rows of bigann-1b, verified against the published 10M ground truth",
+			Notes: "first 10M rows of bigann-1b, verified against the published 10M ground truth",
 		},
 		{
 			ID: "bigann-100m", BaseCount: 100_000_000, QueryCount: 10_000, Dim: 128,
@@ -322,7 +322,7 @@ func derivedDatasets() []RegistryEntry {
 				Params: `{"generator":"mixture-of-gaussians","dim":768,"clusters":1000,"normalize":true,"on-unit-sphere":true}`,
 			},
 			License: "registry:synthetic", Citation: "vectorbench synthetic-1m-768 (seeded, labelled synthetic)",
-			Notes:   "the SLO-check set for vec; generated, content-addressed, and always labelled synthetic so it is never compared to a published run",
+			Notes: "the SLO-check set for vec; generated, content-addressed, and always labelled synthetic so it is never compared to a published run",
 		},
 	}
 }
