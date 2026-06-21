@@ -51,6 +51,9 @@ func NewRecordWriter(path string, syncEach int) (*RecordWriter, error) {
 func (w *RecordWriter) Append(r *MeasurementRecord) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if err := r.Validate(); err != nil {
+		return err // a malformed record never reaches disk; fail fast, near where it happened
+	}
 	if err := w.enc.Encode(r); err != nil {
 		return err
 	}
