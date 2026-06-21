@@ -97,7 +97,7 @@ func Run(ctx context.Context, eng spi.Engine, d *dataset.Data, truth *groundtrut
 	_ = vcount
 
 	rec := &result.Record{
-		Schema:      result.SchemaVersion,
+		Schema:      result.SchemaVersionV0,
 		RunID:       runID,
 		Timestamp:   result.NowStamp(),
 		Tool:        tool,
