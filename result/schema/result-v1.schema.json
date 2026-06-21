@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vectorbench.tamnd.dev/schema/result-v1.schema.json",
+  "title": "vectorbench MeasurementRecord",
+  "description": "One observation: one engine, one build, one effort-knob value, on one dataset under one workload. The line in a records.jsonl file. See bench spec doc 08.",
+  "type": "object",
+  "required": [
+    "schema_version", "record_id", "run_id", "build_id", "timestamp",
+    "vectorbench_sha", "engine_id", "dataset_id", "dataset_checksum",
+    "distance", "workload_id", "k", "recall_at_k", "qps", "latency", "provenance"
+  ],
+  "properties": {
+    "schema_version": {"type": "string", "pattern": "^1\\.[0-9]+\\.[0-9]+$"},
+    "record_id": {"type": "string", "pattern": "^[0-9a-f]{16}$"},
+    "run_id": {"type": "string", "format": "uuid"},
+    "build_id": {"type": "string", "pattern": "^[0-9a-f]{16}$"},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "vectorbench_sha": {"type": "string"},
+    "vectorbench_version": {"type": "string"},
+    "plan_id": {"type": "string"},
+    "plan_path": {"type": "string"},
+    "engine_id": {"type": "string", "minLength": 1},
+    "engine_display": {"type": "string"},
+    "adapter_version": {"type": "string"},
+    "engine_version": {"type": "string"},
+    "engine_digest": {"type": "string"},
+    "dataset_id": {"type": "string", "minLength": 1},
+    "dataset_checksum": {"type": "string"},
+    "dataset_n": {"type": "integer", "minimum": 0},
+    "dataset_dim": {"type": "integer", "minimum": 0},
+    "distance": {"enum": ["euclidean", "angular", "dot", "hamming"]},
+    "workload_id": {"type": "string", "minLength": 1},
+    "workload_params": {"type": ["object", "null"]},
+    "k": {"type": "integer", "minimum": 1},
+    "build_params": {"type": ["object", "null"]},
+    "effort_knob": {"type": ["object", "null"]},
+    "recall_at_k": {"type": "number", "minimum": 0, "maximum": 1},
+    "recall_definition": {"type": "string"},
+    "ap_at_k": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+    "ndcg_at_k": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+    "qps": {"type": "number", "minimum": 0},
+    "n_queries": {"type": "integer", "minimum": 0},
+    "client_count": {"type": "integer", "minimum": 0},
+    "latency": {
+      "type": "object",
+      "required": ["unit", "p50_ms", "p99_ms", "p999_ms", "max_ms", "total_count", "hdr"],
+      "properties": {
+        "unit": {"const": "nanoseconds"},
+        "mean_ms": {"type": "number", "minimum": 0},
+        "p50_ms": {"type": "number", "minimum": 0},
+        "p95_ms": {"type": "number", "minimum": 0},
+        "p99_ms": {"type": "number", "minimum": 0},
+        "p999_ms": {"type": "number", "minimum": 0},
+        "p9999_ms": {"type": ["number", "null"], "minimum": 0},
+        "max_ms": {"type": "number", "minimum": 0},
+        "min_ms": {"type": "number", "minimum": 0},
+        "stddev_ms": {"type": "number", "minimum": 0},
+        "total_count": {"type": "integer", "minimum": 0},
+        "coordinated_omission_corrected": {"type": "boolean"},
+        "intended_rate_per_s": {"type": ["number", "null"], "minimum": 0},
+        "hdr": {
+          "type": "object",
+          "required": ["encoding", "payload"],
+          "properties": {
+            "encoding": {"const": "hdrhistogram-v2-compressed-base64"},
+            "significant_digits": {"type": "integer", "minimum": 1},
+            "lowest_trackable_ns": {"type": "integer", "minimum": 0},
+            "highest_trackable_ns": {"type": "integer", "minimum": 0},
+            "payload": {"type": "string", "pattern": "^HIST"}
+          }
+        }
+      }
+    },
+    "build_time_s": {"type": "number", "minimum": 0},
+    "index_size_bytes": {"type": "integer", "minimum": 0},
+    "build_peak_rss_bytes": {"type": "integer", "minimum": 0},
+    "query_peak_rss_bytes": {"type": "integer", "minimum": 0},
+    "recall_over_time": {
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "properties": {
+          "elapsed_s": {"type": "number", "minimum": 0},
+          "recall_at_k": {"type": "number", "minimum": 0, "maximum": 1},
+          "qps": {"type": "number", "minimum": 0},
+          "index_count": {"type": "integer", "minimum": 0}
+        }
+      }
+    },
+    "cost_per_query_usd": {"type": ["number", "null"], "minimum": 0},
+    "cost_model_id": {"type": "string"},
+    "provenance": {
+      "type": "object",
+      "properties": {
+        "env_ref": {"type": "string"},
+        "lockfile_digest": {"type": "string"},
+        "lockfile_path": {"type": "string"},
+        "reproduce_cmd": {"type": "string"},
+        "source": {"type": "string", "enum": ["", "annbenchmarks", "vdbbench"]},
+        "source_path": {"type": "string"},
+        "source_checksum": {"type": "string"}
+      }
+    },
+    "flags": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["code", "severity"],
+        "properties": {
+          "code": {"type": "string"},
+          "severity": {"enum": ["info", "warn", "disqualify"]},
+          "message": {"type": "string"},
+          "ref": {"type": "string"}
+        }
+      }
+    },
+    "failure": {
+      "type": ["object", "null"],
+      "required": ["phase", "kind"],
+      "properties": {
+        "phase": {"enum": ["fetch", "build", "query", "groundtruth"]},
+        "kind": {"enum": ["oom", "timeout", "crash", "wrong_result", "setup", "unsupported"]},
+        "exit_code": {"type": "integer"},
+        "signal": {"type": "string"},
+        "message": {"type": "string"},
+        "wall_seconds_before_failure": {"type": "number", "minimum": 0},
+        "logs_ref": {"type": "string"},
+        "partial_progress": {"type": ["object", "null"]}
+      }
+    },
+    "extra": {"type": ["object", "null"]}
+  },
+  "additionalProperties": true
+}

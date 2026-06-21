@@ -23,6 +23,7 @@ type Histogram struct {
 	min      uint64
 	max      uint64
 	sum      float64
+	sumSq    float64
 
 	// HDR configuration, recorded so the output can state the histogram's
 	// trackable range and precision. Zero values mean the histogram was built
@@ -131,6 +132,7 @@ func (h *Histogram) Record(ns uint64) {
 	h.counts[b]++
 	h.total++
 	h.sum += float64(ns)
+	h.sumSq += float64(ns) * float64(ns)
 	if ns < h.min {
 		h.min = ns
 	}
@@ -162,6 +164,7 @@ func (h *Histogram) RecordCorrected(ns, expectedIntervalNs uint64) {
 		h.counts[b]++
 		h.total++
 		h.sum += float64(v)
+		h.sumSq += float64(v) * float64(v)
 		if v < h.min {
 			h.min = v
 		}
@@ -222,12 +225,46 @@ func (h *Histogram) Merge(o *Histogram) {
 	}
 	h.total += o.total
 	h.sum += o.sum
+	h.sumSq += o.sumSq
 	if o.min < h.min {
 		h.min = o.min
 	}
 	if o.max > h.max {
 		h.max = o.max
 	}
+}
+
+// Stddev returns the standard deviation of the recorded values in nanoseconds,
+// from the running sum and sum of squares, so it costs no extra pass over the
+// buckets.
+func (h *Histogram) Stddev() float64 {
+	if h.total == 0 {
+		return 0
+	}
+	n := float64(h.total)
+	mean := h.sum / n
+	variance := h.sumSq/n - mean*mean
+	if variance < 0 {
+		variance = 0 // guard against a tiny negative from float rounding
+	}
+	return math.Sqrt(variance)
+}
+
+// ForEachBucket calls fn for every non-empty bucket with the bucket's
+// representative value (its low edge, in nanoseconds) and its count, in ascending
+// value order. It is how the HDR serializer re-emits a counts-only histogram into
+// an HdrHistogram without having kept the raw samples. fn returning an error
+// stops the walk and returns that error.
+func (h *Histogram) ForEachBucket(fn func(value, count uint64) error) error {
+	for i, c := range h.counts {
+		if c == 0 {
+			continue
+		}
+		if err := fn(h.value(i), c); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 const bits63 = 63

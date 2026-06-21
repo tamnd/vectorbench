@@ -15,8 +15,11 @@ import (
 	"github.com/tamnd/vectorbench/metrics"
 )
 
-// SchemaVersion is bumped on a breaking change to Record. Readers check it.
-const SchemaVersion = 1
+// SchemaVersionV0 is bumped on a breaking change to the V0 Record. Readers
+// check it. The full V1 MeasurementRecord schema carries its own semver
+// SchemaVersion constant; see schema.go and bench spec doc 08 section 1.9 for
+// why the walking-skeleton Record is a deliberate subset of that target.
+const SchemaVersionV0 = 1
 
 // Point is one swept effort level: the effort params the adapter applied and the
 // measured summary at that level.
