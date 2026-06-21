@@ -23,44 +23,76 @@ import (
 	"sync"
 	"unsafe"
 
-	"github.com/tamnd/vectorbench/adapter"
+	"github.com/tamnd/vectorbench/adapters"
+	"github.com/tamnd/vectorbench/spi"
 )
 
 func init() {
-	adapter.Register("hnswlib", func() adapter.Engine { return &engine{} })
+	adapters.Register("hnswlib", func(cfg adapters.Config) (spi.Engine, error) {
+		return &engine{}, nil
+	})
 }
 
 type engine struct{}
 
 func (e *engine) Name() string { return "hnswlib" }
 
-func (e *engine) Capabilities() adapter.Capabilities {
-	return adapter.Capabilities{
-		Methods: []adapter.Method{adapter.HNSW},
-		Metrics: []adapter.Metric{adapter.L2, adapter.InnerProduct},
-		Bridge:  "cgo",
+func (e *engine) Capabilities() spi.Capabilities {
+	return spi.Capabilities{
+		Methods: []spi.Method{spi.MethodHNSW},
+		// Cosine is inner product on normalized vectors; the dataset layer
+		// normalizes for the cosine workload, so the IP space gives cosine ranking.
+		Metrics: []spi.Metric{spi.MetricL2, spi.MetricInnerProduct, spi.MetricCosine},
+		Bridge:  spi.BridgeCgo,
 	}
 }
 
-func (e *engine) Build(ctx context.Context, spec adapter.BuildSpec) (adapter.Index, error) {
-	if spec.Method != adapter.HNSW && spec.Method != "" {
+func (e *engine) BuildGrid(spi.Method) spi.BuildGrid {
+	// Default mirrors hnswlib's own example defaults.
+	return spi.BuildGrid{
+		Default: spi.Params{"M": 16, "ef_construction": 200},
+		Tuned: []spi.Params{
+			{"M": 16, "ef_construction": 200},
+			{"M": 32, "ef_construction": 400},
+			{"M": 48, "ef_construction": 500},
+		},
+	}
+}
+
+func (e *engine) EffortGrid(spi.Method) spi.EffortGrid {
+	// ef_search swept low to high. Every value is > the largest k in the run
+	// (hnswlib requires ef > k).
+	return spi.EffortGrid{Points: []spi.Params{
+		{"ef_search": 16}, {"ef_search": 32}, {"ef_search": 64},
+		{"ef_search": 128}, {"ef_search": 256}, {"ef_search": 512},
+	}}
+}
+
+func (e *engine) Build(ctx context.Context, spec spi.BuildSpec) (spi.Index, error) {
+	if spec.Method != spi.MethodHNSW && spec.Method != "" {
 		return nil, fmt.Errorf("hnswlib: only hnsw is supported, got %q", spec.Method)
 	}
 	space := 0
-	if spec.Metric == adapter.InnerProduct {
-		space = 1
-	}
-	if spec.Metric == adapter.Cosine {
+	if spec.Metric == spi.MetricInnerProduct || spec.Metric == spi.MetricCosine {
 		// hnswlib has no cosine space; cosine is inner product on normalized
 		// vectors. The dataset layer normalizes for cosine, so inner product here
 		// gives the cosine ranking.
 		space = 1
 	}
-	m := spec.BuildParams.Int("M", 16)
-	efc := spec.BuildParams.Int("ef_construction", 200)
-	n := spec.Vectors.Len()
+	m := spec.BuildParams.IntOr("M", 16)
+	efc := spec.BuildParams.IntOr("ef_construction", 200)
 
-	h := C.hnsw_new(C.int(spec.Dim), C.size_t(n), C.int(m), C.int(efc), C.int(space), C.size_t(spec.Seed))
+	// Drain the stream into one flat buffer so the parallel add can random-access
+	// rows. hnswlib copies each point into its own structure during addPoint, so
+	// the buffer is free to be reclaimed after the build.
+	data, ids, err := spi.Drain(spec.Vectors)
+	if err != nil {
+		return nil, err
+	}
+	n := len(ids)
+	dim := spec.Dim
+
+	h := C.hnsw_new(C.int(dim), C.size_t(n), C.int(m), C.int(efc), C.int(space), C.size_t(spec.Seed))
 	if h == nil {
 		return nil, fmt.Errorf("hnswlib: index allocation failed")
 	}
@@ -87,8 +119,7 @@ func (e *engine) Build(ctx context.Context, spec adapter.BuildSpec) (adapter.Ind
 		go func(lo, hi int) {
 			defer wg.Done()
 			for i := lo; i < hi; i++ {
-				v := spec.Vectors.At(i)
-				if C.hnsw_add(h, (*C.float)(unsafe.Pointer(&v[0])), C.size_t(i)) != 0 {
+				if C.hnsw_add(h, (*C.float)(unsafe.Pointer(&data[i*dim])), C.size_t(ids[i])) != 0 {
 					addErr.set(true)
 					return
 				}
@@ -96,11 +127,12 @@ func (e *engine) Build(ctx context.Context, spec adapter.BuildSpec) (adapter.Ind
 		}(lo, hi)
 	}
 	wg.Wait()
+	runtime.KeepAlive(data)
 	if addErr.get() {
 		C.hnsw_free(h)
 		return nil, fmt.Errorf("hnswlib: addPoint failed")
 	}
-	return &index{h: h, n: n, dim: spec.Dim}, nil
+	return &index{h: h, n: n, dim: dim}, nil
 }
 
 type index struct {
@@ -111,8 +143,8 @@ type index struct {
 	curEf int
 }
 
-func (ix *index) Search(ctx context.Context, q []float32, k int, eff adapter.EffortKnob) ([]adapter.ID, error) {
-	ef := eff.Params.Int("ef_search", 64)
+func (ix *index) Search(ctx context.Context, q []float32, k int, eff spi.EffortKnob) ([]spi.ID, error) {
+	ef := eff.Params.IntOr("ef_search", 64)
 	// setEf mutates index state, so guard the ef set plus search as one critical
 	// section. The harness drives concurrency at the query level; this keeps the
 	// ef each query runs at honest.
@@ -124,16 +156,17 @@ func (ix *index) Search(ctx context.Context, q []float32, k int, eff adapter.Eff
 	out := make([]C.size_t, k)
 	got := C.hnsw_search(ix.h, (*C.float)(unsafe.Pointer(&q[0])), C.int(k), &out[0])
 	ix.mu.Unlock()
+	runtime.KeepAlive(q)
 
-	ids := make([]adapter.ID, int(got))
+	ids := make([]spi.ID, int(got))
 	for i := 0; i < int(got); i++ {
-		ids[i] = adapter.ID(out[i])
+		ids[i] = spi.ID(out[i])
 	}
 	return ids, nil
 }
 
-func (ix *index) BatchSearch(ctx context.Context, queries [][]float32, k int, e adapter.EffortKnob) ([][]adapter.ID, error) {
-	out := make([][]adapter.ID, len(queries))
+func (ix *index) BatchSearch(ctx context.Context, queries [][]float32, k int, e spi.EffortKnob) ([][]spi.ID, error) {
+	out := make([][]spi.ID, len(queries))
 	for i, q := range queries {
 		r, err := ix.Search(ctx, q, k, e)
 		if err != nil {
