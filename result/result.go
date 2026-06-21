@@ -22,7 +22,7 @@ const SchemaVersion = 1
 // measured summary at that level.
 type Point struct {
 	Level   int             `json:"level"`
-	Effort  map[string]int  `json:"effort"`
+	Effort  map[string]any  `json:"effort"`
 	Summary metrics.Summary `json:"summary"`
 }
 
@@ -47,7 +47,7 @@ type Record struct {
 	Workload    string         `json:"workload"`
 	K           int            `json:"k"`
 	Method      string         `json:"method"`
-	BuildParams map[string]int `json:"build_params"`
+	BuildParams map[string]any `json:"build_params"`
 	BuildMs     float64        `json:"build_ms"`
 	IndexBytes  int64          `json:"index_bytes"`
 	PeakRSSMB   float64        `json:"peak_rss_mb"`

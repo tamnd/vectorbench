@@ -12,21 +12,21 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/tamnd/vectorbench/adapter"
 	"github.com/tamnd/vectorbench/dataset"
 	"github.com/tamnd/vectorbench/groundtruth"
 	"github.com/tamnd/vectorbench/metrics"
 	"github.com/tamnd/vectorbench/result"
+	"github.com/tamnd/vectorbench/spi"
 )
 
 // Cell is one unit of work fully specified: which engine, on which dataset, under
 // which workload, at which build params and effort grid, in which profile.
 type Cell struct {
 	Engine      string
-	Profile     adapter.Profile
-	Method      adapter.Method
-	BuildParams adapter.Params
-	EffortGrid  []adapter.Params // one map per effort level, native knob names
+	Profile     spi.Profile
+	Method      spi.Method
+	BuildParams spi.Params
+	EffortGrid  []spi.Params // one map per effort level, native knob names
 	K           int
 	Warmup      int
 	Concurrency int
@@ -35,20 +35,20 @@ type Cell struct {
 // Run executes one cell against one dataset and ground truth and returns the
 // result record. The caller supplies the engine, the dataset, and the truth so
 // the runner stays free of engine and dataset specifics.
-func Run(ctx context.Context, eng adapter.Engine, d *dataset.Data, truth *groundtruth.Truth, cell Cell, runID string, tool result.ToolInfo) (*result.Record, error) {
+func Run(ctx context.Context, eng spi.Engine, d *dataset.Data, truth *groundtruth.Truth, cell Cell, runID string, tool result.ToolInfo) (*result.Record, error) {
 	caps := eng.Capabilities()
-	metric, err := adapter.ParseMetric(d.Metric)
+	metric, err := spi.ParseMetric(d.Metric)
 	if err != nil {
 		return nil, err
 	}
 
-	spec := adapter.BuildSpec{
-		Vectors:     adapter.NewSliceSource(d.Base, d.Dim),
+	spec := spi.BuildSpec{
+		Vectors:     spi.NewSliceSource(d.Base, d.Dim),
 		Dim:         d.Dim,
 		Metric:      metric,
 		Method:      cell.Method,
 		BuildParams: cell.BuildParams,
-		Regime:      adapter.InMemory,
+		Regime:      spi.RegimeInMemory,
 		Threads:     runtime.NumCPU(),
 		Seed:        seedFor(runID),
 	}
@@ -72,7 +72,7 @@ func Run(ctx context.Context, eng adapter.Engine, d *dataset.Data, truth *ground
 		if warm > len(queries) {
 			warm = len(queries)
 		}
-		ek := adapter.EffortKnob{Level: 0, Params: cell.EffortGrid[0]}
+		ek := spi.EffortKnob{Level: 0, Params: cell.EffortGrid[0]}
 		for i := 0; i < warm; i++ {
 			if _, err := idx.Search(ctx, queries[i], cell.K, ek); err != nil {
 				stopRSS()
@@ -83,7 +83,7 @@ func Run(ctx context.Context, eng adapter.Engine, d *dataset.Data, truth *ground
 
 	var points []result.Point
 	for level, eff := range cell.EffortGrid {
-		ek := adapter.EffortKnob{Level: level, Params: eff}
+		ek := spi.EffortKnob{Level: level, Params: eff}
 		sum, err := runEffort(ctx, idx, queries, truth, cell, ek)
 		if err != nil {
 			stopRSS()
@@ -102,7 +102,7 @@ func Run(ctx context.Context, eng adapter.Engine, d *dataset.Data, truth *ground
 		Timestamp:   result.NowStamp(),
 		Tool:        tool,
 		Engine:      eng.Name(),
-		Bridge:      caps.Bridge,
+		Bridge:      caps.Bridge.String(),
 		Profile:     string(cell.Profile),
 		Dataset:     d.Name,
 		Checksum:    d.Checksum,
@@ -132,7 +132,7 @@ func Run(ctx context.Context, eng adapter.Engine, d *dataset.Data, truth *ground
 // runEffort runs the full query set at one effort level under the cell's loop
 // model and rolls up the summary. V0 is the closed loop: drive the queries with
 // a fixed pool of workers, back to back, and read max throughput.
-func runEffort(ctx context.Context, idx adapter.Index, queries [][]float32, truth *groundtruth.Truth, cell Cell, ek adapter.EffortKnob) (metrics.Summary, error) {
+func runEffort(ctx context.Context, idx spi.Index, queries [][]float32, truth *groundtruth.Truth, cell Cell, ek spi.EffortKnob) (metrics.Summary, error) {
 	conc := cell.Concurrency
 	if conc < 1 {
 		conc = 1
